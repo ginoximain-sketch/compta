@@ -250,9 +250,27 @@
             margin-bottom: 20px;
             font-size: 24px;
         }
+
+        .loading {
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            background: white;
+            padding: 15px 25px;
+            border-radius: 10px;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.2);
+            display: none;
+            z-index: 2000;
+        }
+
+        .loading.active {
+            display: block;
+        }
     </style>
 </head>
 <body>
+    <div class="loading" id="loading">⏳ Chargement...</div>
+    
     <div class="container">
         <div class="tabs">
             <button class="tab active" onclick="changeTab('dashboard')">📊 Dashboard</button>
@@ -443,13 +461,57 @@
         </div>
     </div>
 
+    <!-- Supabase -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    
     <script>
+        // ⚠️ REMPLACE CES VALEURS PAR TES CLÉS SUPABASE
+        const SUPABASE_URL = 'TON_URL_ICI';
+        const SUPABASE_KEY = 'TON_ANON_KEY_ICI';
+        
+        const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+        
         var produits = [];
         var ventes = [];
         var credits = [];
         var creditEnCours = null;
 
+        // Charger toutes les données au démarrage
+        async function chargerDonnees() {
+            showLoading();
+            try {
+                const [p, v, c] = await Promise.all([
+                    supabase.from('produits').select('*').order('id', { ascending: true }),
+                    supabase.from('ventes').select('*').order('id', { ascending: true }),
+                    supabase.from('credits').select('*').order('id', { ascending: true })
+                ]);
+                
+                produits = p.data || [];
+                ventes = v.data || [];
+                credits = c.data || [];
+                
+                afficherProduits();
+                afficherVentes();
+                afficherCredits();
+                updateProduitSelect();
+                updateDashboard();
+            } catch (err) {
+                console.error('Erreur chargement:', err);
+                alert('Erreur de connexion. Vérifie tes clés Supabase !');
+            }
+            hideLoading();
+        }
+
+        function showLoading() {
+            document.getElementById('loading').classList.add('active');
+        }
+
+        function hideLoading() {
+            document.getElementById('loading').classList.remove('active');
+        }
+
         document.getElementById('dateCredit').valueAsDate = new Date();
+        chargerDonnees();
 
         function changeTab(tab) {
             var sheets = ['dashboard', 'produits', 'ventes', 'credits'];
@@ -471,7 +533,7 @@
             }
         }
 
-        function ajouterProduit() {
+        async function ajouterProduit() {
             var nom = document.getElementById('nomProduit').value;
             var cout = parseFloat(document.getElementById('coutUnitaire').value) || 0;
             var nb = parseInt(document.getElementById('nbPieces').value) || 0;
@@ -483,15 +545,27 @@
                 return;
             }
 
-            produits.push({
+            var prixTotalUnit = cout + (livraison / nb) + (charges / nb);
+            var prixTotal = (cout * nb) + livraison + charges;
+
+            showLoading();
+            const { data, error } = await supabase.from('produits').insert({
                 nom: nom,
                 cout: cout,
                 nb: nb,
                 livraison: livraison,
                 charges: charges,
-                prixTotalUnit: cout + (livraison / nb) + (charges / nb),
-                prixTotal: (cout * nb) + livraison + charges
-            });
+                prix_total_unit: prixTotalUnit,
+                prix_total: prixTotal
+            }).select();
+
+            if (error) {
+                alert('Erreur : ' + error.message);
+                hideLoading();
+                return;
+            }
+
+            produits.push(data[0]);
 
             document.getElementById('nomProduit').value = '';
             document.getElementById('coutUnitaire').value = '';
@@ -501,10 +575,10 @@
 
             afficherProduits();
             updateProduitSelect();
+            hideLoading();
         }
 
         function afficherProduits() {
-            console.log('Affichage des produits:', produits.length);
             var html = '';
             for (var i = 0; i < produits.length; i++) {
                 var p = produits[i];
@@ -514,21 +588,31 @@
                     '<td>' + p.nb + '</td>' +
                     '<td>' + p.livraison.toFixed(2) + ' DA</td>' +
                     '<td>' + p.charges.toFixed(2) + ' DA</td>' +
-                    '<td>' + p.prixTotalUnit.toFixed(2) + ' DA</td>' +
-                    '<td><strong>' + p.prixTotal.toFixed(2) + ' DA</strong></td>' +
-                    '<td><button type="button" class="delete-btn" onclick="supprimerProduit(' + i + ')">🗑️</button></td>' +
+                    '<td>' + p.prix_total_unit.toFixed(2) + ' DA</td>' +
+                    '<td><strong>' + p.prix_total.toFixed(2) + ' DA</strong></td>' +
+                    '<td><button type="button" class="delete-btn" onclick="supprimerProduit(' + p.id + ')">🗑️</button></td>' +
                     '</tr>';
             }
             document.getElementById('tbodyProduits').innerHTML = html;
         }
 
-        function supprimerProduit(i) {
-            console.log('supprimerProduit appelé avec index:', i);
-            produits.splice(i, 1);
-            console.log('Produit supprimé, il reste:', produits.length);
+        async function supprimerProduit(id) {
+            if (!confirm('Supprimer ce produit ?')) return;
+            
+            showLoading();
+            const { error } = await supabase.from('produits').delete().eq('id', id);
+            
+            if (error) {
+                alert('Erreur : ' + error.message);
+                hideLoading();
+                return;
+            }
+
+            produits = produits.filter(p => p.id !== id);
             afficherProduits();
             updateProduitSelect();
             updateDashboard();
+            hideLoading();
         }
 
         function updateProduitSelect() {
@@ -539,7 +623,7 @@
             document.getElementById('produitVente').innerHTML = html;
         }
 
-        function ajouterVente() {
+        async function ajouterVente() {
             var idx = document.getElementById('produitVente').value;
             var nb = parseInt(document.getElementById('nbVendu').value) || 0;
             var prix = parseFloat(document.getElementById('prixVenteUnit').value) || 0;
@@ -550,23 +634,35 @@
             }
 
             var p = produits[idx];
-            var cout = p.prixTotalUnit * nb;
+            var cout = p.prix_total_unit * nb;
             var ca = prix * nb;
+            var benefice = ca - cout;
 
-            ventes.push({
-                nomProduit: p.nom,
-                nbVendu: nb,
-                prixVente: prix,
-                coutTotal: cout,
+            showLoading();
+            const { data, error } = await supabase.from('ventes').insert({
+                nom_produit: p.nom,
+                nb_vendu: nb,
+                prix_vente: prix,
+                cout_total: cout,
                 ca: ca,
-                benefice: ca - cout
-            });
+                benefice: benefice
+            }).select();
+
+            if (error) {
+                alert('Erreur : ' + error.message);
+                hideLoading();
+                return;
+            }
+
+            ventes.push(data[0]);
 
             document.getElementById('produitVente').value = '';
             document.getElementById('nbVendu').value = '';
             document.getElementById('prixVenteUnit').value = '';
 
             afficherVentes();
+            updateDashboard();
+            hideLoading();
         }
 
         function afficherVentes() {
@@ -575,25 +671,37 @@
                 var v = ventes[i];
                 var color = v.benefice >= 0 ? '#43e97b' : '#f5576c';
                 html += '<tr>' +
-                    '<td><strong>' + v.nomProduit + '</strong></td>' +
-                    '<td>' + v.nbVendu + '</td>' +
-                    '<td>' + v.prixVente.toFixed(2) + ' DA</td>' +
-                    '<td>' + v.coutTotal.toFixed(2) + ' DA</td>' +
+                    '<td><strong>' + v.nom_produit + '</strong></td>' +
+                    '<td>' + v.nb_vendu + '</td>' +
+                    '<td>' + v.prix_vente.toFixed(2) + ' DA</td>' +
+                    '<td>' + v.cout_total.toFixed(2) + ' DA</td>' +
                     '<td>' + v.ca.toFixed(2) + ' DA</td>' +
                     '<td style="color:' + color + ';font-weight:bold">' + v.benefice.toFixed(2) + ' DA</td>' +
-                    '<td><button type="button" class="delete-btn" onclick="supprimerVente(' + i + ')">🗑️</button></td>' +
+                    '<td><button type="button" class="delete-btn" onclick="supprimerVente(' + v.id + ')">🗑️</button></td>' +
                     '</tr>';
             }
             document.getElementById('tbodyVentes').innerHTML = html;
         }
 
-        function supprimerVente(i) {
-            ventes.splice(i, 1);
+        async function supprimerVente(id) {
+            if (!confirm('Supprimer cette vente ?')) return;
+            
+            showLoading();
+            const { error } = await supabase.from('ventes').delete().eq('id', id);
+            
+            if (error) {
+                alert('Erreur : ' + error.message);
+                hideLoading();
+                return;
+            }
+
+            ventes = ventes.filter(v => v.id !== id);
             afficherVentes();
             updateDashboard();
+            hideLoading();
         }
 
-        function ajouterCredit() {
+        async function ajouterCredit() {
             var nom = document.getElementById('nomClient').value;
             var montant = parseFloat(document.getElementById('montantCredit').value) || 0;
             var rembourse = parseFloat(document.getElementById('montantRembourse').value) || 0;
@@ -604,13 +712,22 @@
                 return;
             }
 
-            credits.push({
+            showLoading();
+            const { data, error } = await supabase.from('credits').insert({
                 nom: nom,
                 montant: montant,
                 rembourse: rembourse,
                 restant: montant - rembourse,
                 date: date
-            });
+            }).select();
+
+            if (error) {
+                alert('Erreur : ' + error.message);
+                hideLoading();
+                return;
+            }
+
+            credits.push(data[0]);
 
             document.getElementById('nomClient').value = '';
             document.getElementById('montantCredit').value = '';
@@ -619,6 +736,7 @@
 
             afficherCredits();
             updateDashboard();
+            hideLoading();
         }
 
         function afficherCredits() {
@@ -635,22 +753,34 @@
                     '<td>' + new Date(c.date).toLocaleDateString('fr-FR') + '</td>' +
                     '<td style="color:' + color + ';font-weight:bold">' + statut + '</td>' +
                     '<td>' +
-                    '<button type="button" class="edit-btn" onclick="modifierCredit(' + i + ')">✏️</button>' +
-                    '<button type="button" class="delete-btn" onclick="supprimerCredit(' + i + ')">🗑️</button>' +
+                    '<button type="button" class="edit-btn" onclick="modifierCredit(' + c.id + ')">✏️</button>' +
+                    '<button type="button" class="delete-btn" onclick="supprimerCredit(' + c.id + ')">🗑️</button>' +
                     '</td></tr>';
             }
             document.getElementById('tbodyCredits').innerHTML = html;
         }
 
-        function supprimerCredit(i) {
-            credits.splice(i, 1);
+        async function supprimerCredit(id) {
+            if (!confirm('Supprimer ce crédit ?')) return;
+            
+            showLoading();
+            const { error } = await supabase.from('credits').delete().eq('id', id);
+            
+            if (error) {
+                alert('Erreur : ' + error.message);
+                hideLoading();
+                return;
+            }
+
+            credits = credits.filter(c => c.id !== id);
             afficherCredits();
             updateDashboard();
+            hideLoading();
         }
 
-        function modifierCredit(i) {
-            creditEnCours = i;
-            var c = credits[i];
+        function modifierCredit(id) {
+            creditEnCours = id;
+            var c = credits.find(cr => cr.id === id);
             document.getElementById('modalNomClient').value = c.nom;
             document.getElementById('modalMontantTotal').value = c.montant.toFixed(2) + ' DA';
             document.getElementById('modalRemboursActuel').value = c.rembourse.toFixed(2) + ' DA';
@@ -663,22 +793,36 @@
             creditEnCours = null;
         }
 
-        function sauvegarderCredit() {
+        async function sauvegarderCredit() {
             if (creditEnCours === null) return;
             
             var nouveau = parseFloat(document.getElementById('modalNouveauRembours').value) || 0;
-            var c = credits[creditEnCours];
+            var c = credits.find(cr => cr.id === creditEnCours);
             
             if (nouveau > c.montant) {
                 alert('Le montant ne peut pas dépasser le total !');
                 return;
             }
             
+            showLoading();
+            const { error } = await supabase.from('credits').update({
+                rembourse: nouveau,
+                restant: c.montant - nouveau
+            }).eq('id', creditEnCours);
+
+            if (error) {
+                alert('Erreur : ' + error.message);
+                hideLoading();
+                return;
+            }
+
             c.rembourse = nouveau;
             c.restant = c.montant - nouveau;
             
             afficherCredits();
+            updateDashboard();
             fermerModal();
+            hideLoading();
         }
 
         function updateDashboard() {
@@ -706,8 +850,8 @@
             
             var topP = {};
             for (var i = 0; i < ventes.length; i++) {
-                var nom = ventes[i].nomProduit;
-                topP[nom] = (topP[nom] || 0) + ventes[i].nbVendu;
+                var nom = ventes[i].nom_produit;
+                topP[nom] = (topP[nom] || 0) + ventes[i].nb_vendu;
             }
             
             var arr = Object.keys(topP).map(function(k) {
